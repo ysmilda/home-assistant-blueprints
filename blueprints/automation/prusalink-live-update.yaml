@@ -9,7 +9,8 @@ blueprint:
     becomes a regular notification, on iOS the Live Activity keeps its final
     state. iOS limits Live Activities to about 8 hours, plus up to 4 hours on
     the Lock Screen after that, so very long prints or an undismissed result
-    are eventually removed by iOS.
+    are eventually removed by iOS. On iOS, a running print is ranked above
+    earlier results, so a new print shows at the top.
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/prusalink-live-update.yaml
   input:
@@ -179,6 +180,7 @@ actions:
                     data:
                       tag: "{{ activity_tag }}"
                       live_update: true
+                      relevance_score: 0.8
                       progress: "{{ progress_pct }}"
                       progress_max: 100
                       notification_icon: mdi:printer-3d-nozzle
@@ -202,6 +204,7 @@ actions:
                     data:
                       tag: "{{ activity_tag }}"
                       live_update: true
+                      relevance_score: 0.8
                       progress: "{{ progress_pct }}"
                       progress_max: 100
                       chronometer: false
@@ -235,6 +238,7 @@ actions:
                         data:
                           tag: "{{ activity_tag }}"
                           live_update: true
+                          relevance_score: 0.8
                           progress: "{{ progress_pct }}"
                           progress_max: 100
                           chronometer: true
@@ -257,6 +261,7 @@ actions:
                         data:
                           tag: "{{ activity_tag }}"
                           live_update: true
+                          relevance_score: 0.8
                           progress: "{{ progress_pct }}"
                           progress_max: 100
                           chronometer: false
@@ -319,7 +324,7 @@ actions:
                       {% if trigger.id != 'finished' %}
                       {% set payload = dict(payload, progress=progress_pct, progress_max=100) %}
                       {% endif %}
-                      {{ dict(payload, live_update=true) if repeat.item.apple else payload }}
+                      {{ dict(payload, live_update=true, relevance_score=0.2) if repeat.item.apple else payload }}
       - conditions:
           - condition: trigger
             id: offline
@@ -334,6 +339,7 @@ actions:
                     data:
                       tag: "{{ activity_tag }}"
                       live_update: true
+                      relevance_score: 0.8
                       progress: "{{ progress_pct }}"
                       progress_max: 100
                       chronometer: false
