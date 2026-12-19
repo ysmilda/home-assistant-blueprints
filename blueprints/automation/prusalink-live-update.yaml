@@ -54,12 +54,29 @@ blueprint:
       default: ''
       selector:
         text: {}
+    progress_step:
+      name: Progress step
+      description: >
+        Send a progress update only when the progress crosses a multiple of
+        this many percent. The countdown keeps running on the phone in
+        between. The push service limits how many notifications each phone
+        gets per day, so small steps can use up that limit during one print.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          step: 1
+          unit_of_measurement: '%'
+          mode: box
 variables:
   printer: !input printer
   progress_entity: !input progress
   tag_helper: !input print_tag_helper
   notify_device: !input notify_device
   notification_url: !input notification_url
+  progress_step_input: !input progress_step
+  progress_step: "{{ [progress_step_input | int(10), 1] | max }}"
   click_url: "{{ notification_url | trim if notification_url | trim else '/' }}"
   notify_targets: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
@@ -89,6 +106,9 @@ variables:
     {% set ts = raw | as_timestamp %}
     {{ (ts | int(0)) if ts is not none else 0 }}
     {% endif %}
+  # Seconds until the estimated finish; 0 when unknown or already past.
+  remaining_s: >-
+    {{ [print_finish_ts - (now() | as_timestamp | int), 0] | max if print_finish_ts > 0 else 0 }}
 triggers:
   - trigger: state
     id: started
@@ -105,6 +125,8 @@ triggers:
   - trigger: state
     id: progress
     entity_id: !input progress
+    # Only state changes, not attribute-only updates.
+    to: ~
   - trigger: state
     id: finished
     entity_id: !input printer
@@ -223,10 +245,16 @@ actions:
             state:
               - printing
               - paused
+          - alias: Progress crossed a new step
+            condition: template
+            value_template: >-
+              {{ trigger.from_state is none
+                 or (trigger.to_state.state | int(0)) // progress_step
+                    != (trigger.from_state.state | int(0)) // progress_step }}
         sequence:
           - if:
               - condition: template
-                value_template: "{{ states(printer ~ '_print_finish') not in ['unknown', 'unavailable', 'none', ''] }}"
+                value_template: "{{ remaining_s > 0 }}"
             then:
               - repeat:
                   for_each: "{{ notify_targets }}"
@@ -242,7 +270,8 @@ actions:
                           progress: "{{ progress_pct }}"
                           progress_max: 100
                           chronometer: true
-                          when: "{{ print_finish_ts }}"
+                          when: "{{ remaining_s }}"
+                          when_relative: true
                           notification_icon: mdi:printer-3d-nozzle
                           notification_icon_color: '#FF6900'
                           color: '#FF6900'

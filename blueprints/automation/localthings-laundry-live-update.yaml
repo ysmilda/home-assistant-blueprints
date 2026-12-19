@@ -1,0 +1,322 @@
+blueprint:
+  name: LocalThings laundry live activity
+  description: >
+    Mirrors a Samsung washer or dryer cycle from the LocalThings integration
+    to a mobile app Live Activity / Live Update, showing the current phase
+    (washing, rinsing, spinning, drying, ...), the progress and a countdown
+    to the estimated finish. Progress updates are silent. An alarm code
+    during the cycle alerts on the same notification. The outcome (done or
+    stopped) updates the same notification with an alert and stays until
+    dismissed: on Android it becomes a regular notification, on iOS the Live
+    Activity keeps its final state. iOS limits Live Activities to about 8
+    hours, plus up to 4 hours on the Lock Screen after that.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/localthings-laundry-live-update.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    appliance:
+      name: Appliance
+      icon: mdi:washing-machine
+      input:
+        machine_state:
+          name: Machine state sensor
+          description: The appliance's "Machine state" sensor (idle, active, pause).
+          selector:
+            entity:
+              domain: sensor
+              device_class: enum
+              integration: localthings
+        phase:
+          name: Progress sensor
+          description: The appliance's "Progress" sensor, which reports the phase (wash, rinse, spin, drying, finish, ...).
+          selector:
+            entity:
+              domain: sensor
+              device_class: enum
+              integration: localthings
+        progress_percent:
+          name: Progress percent sensor
+          description: The appliance's "Progress percent" sensor.
+          selector:
+            entity:
+              domain: sensor
+              integration: localthings
+        estimated_finish:
+          name: Estimated finish sensor
+          description: The appliance's "Estimated finish" timestamp sensor, used for the countdown.
+          selector:
+            entity:
+              domain: sensor
+              device_class: timestamp
+              integration: localthings
+        alarm_code:
+          name: Alarm code sensor
+          description: The appliance's "Alarm code" sensor. Any value other than none raises an alert.
+          selector:
+            entity:
+              domain: sensor
+              integration: localthings
+    notification:
+      name: Notification
+      icon: mdi:cellphone-message
+      input:
+        notify_device:
+          name: Mobile devices
+          description: The Home Assistant Companion App devices that show the Live Activity / Live Update.
+          selector:
+            device:
+              integration: mobile_app
+              multiple: true
+        run_tag_helper:
+          name: Run tag helper
+          description: >
+            Text helper that stores the tag of the current cycle, so each
+            cycle gets its own Live Activity / Live Update. Create an empty
+            input_text helper for each appliance.
+          selector:
+            entity:
+              domain: input_text
+        title:
+          name: Title
+          description: Notification title, e.g. Washer or Dryer. Leave empty to use the device name.
+          default: ''
+          selector:
+            text: {}
+        icon:
+          name: Icon
+          default: mdi:washing-machine
+          selector:
+            icon: {}
+        color:
+          name: Color
+          description: Accent color of the notification while the cycle runs.
+          default: '#03A9F4'
+          selector:
+            text: {}
+        notification_url:
+          name: Notification link
+          description: >
+            Page to open when a notification is tapped. Use a Home Assistant
+            path such as /lovelace/laundry or a full URL. Leave empty to open
+            the default dashboard.
+          default: ''
+          selector:
+            text: {}
+        progress_step:
+          name: Progress step
+          description: >
+            Send a progress update only when the progress crosses a multiple
+            of this many percent. Phase changes are always sent, and the
+            countdown keeps running on the phone in between. The push service
+            limits how many notifications each phone gets per day, so small
+            steps can use up that limit during a single cycle.
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: '%'
+              mode: box
+
+variables:
+  machine_entity: !input machine_state
+  phase_entity: !input phase
+  percent_entity: !input progress_percent
+  finish_entity: !input estimated_finish
+  alarm_entity: !input alarm_code
+  tag_helper: !input run_tag_helper
+  notify_device: !input notify_device
+  title_input: !input title
+  run_icon: !input icon
+  run_color: !input color
+  notification_url: !input notification_url
+  progress_step_input: !input progress_step
+  progress_step: "{{ [progress_step_input | int(10), 1] | max }}"
+  click_url: "{{ notification_url | trim if notification_url | trim else '/' }}"
+  notify_targets: >-
+    {% set devices = [notify_device] if notify_device is string else notify_device %}
+    {% set ns = namespace(targets=[]) %}
+    {% for device in devices %}
+    {% set ns.targets = ns.targets + [{
+      'action': 'notify.mobile_app_' ~ (device_attr(device, 'name') | slugify),
+      'apple': device_attr(device, 'manufacturer') == 'Apple'
+    }] %}
+    {% endfor %}
+    {{ ns.targets }}
+  notification_title: >-
+    {% set dev = device_id(machine_entity) %}
+    {{ title_input | trim if title_input | trim
+       else device_attr(dev, 'name_by_user') or device_attr(dev, 'name') or 'Laundry' }}
+  machine: "{{ states(machine_entity) }}"
+  running: "{{ machine in ['active', 'pause'] }}"
+  percent: "{{ states(percent_entity) | int(0) }}"
+  phase_label: >-
+    {{ {
+      'wash': 'Washing', 'prewash': 'Pre-washing', 'rinse': 'Rinsing',
+      'spin': 'Spinning', 'predrain': 'Draining', 'drying': 'Drying',
+      'aidrying': 'Drying', 'dryingwithdooropen': 'Drying, door open',
+      'cooling': 'Cooling down', 'steaming': 'Steaming',
+      'sanitizing': 'Sanitizing', 'airwashing': 'Air washing',
+      'weightsensing': 'Weighing the load', 'laundrysensing': 'Sensing the load',
+      'delaywash': 'Waiting to start', 'finish': 'Finishing'
+    }.get(states(phase_entity), 'Running') }}
+  # Seconds until the estimated finish; 0 when unknown or already past.
+  remaining_s: >-
+    {% set ts = as_timestamp(states(finish_entity), none) %}
+    {{ (ts - now().timestamp()) | int if ts is not none and ts > now().timestamp() else 0 }}
+  base_tag: "{{ (machine_entity | replace('sensor.', '')) ~ '_run' }}"
+  stored_tag: >-
+    {% set tag = states(tag_helper) %}
+    {{ tag if tag not in ['unknown', 'unavailable', 'none', ''] else '' }}
+  tracking: "{{ stored_tag != '' }}"
+  # A cycle that is already running when HA restarts or the automation is created is picked up too.
+  new_run: >-
+    {{ not tracking and (trigger.id == 'started'
+       or (trigger.id in ['progress', 'paused'] and running)) }}
+  activity_tag: >-
+    {{ base_tag ~ '_' ~ (now() | as_timestamp | int) if new_run
+       else (stored_tag if tracking else base_tag) }}
+  final: "{{ trigger.id in ['finished', 'stopped'] }}"
+  alarm: "{{ states(alarm_entity) }}"
+
+triggers:
+  - trigger: state
+    id: started
+    entity_id: !input machine_state
+    to: active
+  - trigger: state
+    id: paused
+    entity_id: !input machine_state
+    to: pause
+  - trigger: state
+    id: progress
+    entity_id:
+      - !input progress_percent
+      - !input phase
+    # Only state changes, not attribute-only updates.
+    to: ~
+  - trigger: state
+    id: finished
+    entity_id: !input phase
+    to: finish
+  - trigger: state
+    id: stopped
+    entity_id: !input machine_state
+    from:
+      - active
+      - pause
+    to: idle
+  - trigger: state
+    id: alarm
+    entity_id: !input alarm_code
+    not_to:
+      - none
+      - unknown
+      - unavailable
+  - trigger: state
+    id: offline
+    entity_id: !input machine_state
+    from:
+      - active
+      - pause
+    to:
+      - unavailable
+      - unknown
+
+conditions:
+  - alias: A cycle is tracked or starts now
+    condition: template
+    value_template: "{{ tracking or new_run }}"
+  - alias: Progress only while running
+    condition: template
+    value_template: "{{ trigger.id != 'progress' or running }}"
+  - alias: Progress only on a phase change or a new step
+    condition: template
+    value_template: >-
+      {{ trigger.id != 'progress' or new_run
+         or trigger.entity_id == phase_entity
+         or trigger.from_state is none
+         or (trigger.to_state.state | int(0)) // progress_step
+            != (trigger.from_state.state | int(0)) // progress_step }}
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ new_run }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input run_tag_helper
+        data:
+          value: "{{ activity_tag }}"
+  - if:
+      - condition: trigger
+        id: stopped
+    then:
+      - alias: Give the finish phase time to arrive
+        wait_template: "{{ is_state(phase_entity, 'finish') }}"
+        timeout:
+          seconds: 15
+        continue_on_timeout: true
+      - alias: Leave a finished cycle to the finish run queued behind this one
+        condition: template
+        value_template: "{{ not wait.completed }}"
+  - variables:
+      message: >-
+        {%- if trigger.id == 'finished' -%}Done
+        {%- elif trigger.id == 'stopped' -%}Stopped
+        {%- elif trigger.id == 'alarm' -%}Error {{ alarm }}
+        {%- elif trigger.id == 'offline' -%}Appliance offline
+        {%- elif machine == 'pause' -%}Paused at {{ percent }}%
+        {%- else -%}{{ phase_label }} · {{ percent }}%{%- endif -%}
+      icon: >-
+        {{ {'finished': 'mdi:check-circle-outline', 'stopped': 'mdi:stop-circle-outline',
+            'alarm': 'mdi:alert-circle-outline', 'offline': 'mdi:cloud-off-outline'}.get(trigger.id,
+            'mdi:pause-circle-outline' if machine == 'pause' else run_icon) }}
+      color: >-
+        {{ {'finished': '#4CAF50', 'stopped': '#F44336', 'alarm': '#F44336',
+            'offline': '#9E9E9E'}.get(trigger.id, '#FFC107' if machine == 'pause' else run_color) }}
+      countdown: "{{ not final and machine == 'active' and remaining_s > 0 }}"
+  - repeat:
+      for_each: "{{ notify_targets }}"
+      sequence:
+        - action: "{{ repeat.item.action }}"
+          data:
+            title: "{{ notification_title }}"
+            message: "{{ message }}"
+            data: >-
+              {% set payload = {
+                'tag': activity_tag,
+                'notification_icon': icon,
+                'notification_icon_color': color,
+                'color': color,
+                'url': click_url,
+                'clickAction': click_url,
+                'chronometer': countdown
+              } %}
+              {% if countdown %}
+              {% set payload = dict(payload, when=remaining_s, when_relative=true) %}
+              {% endif %}
+              {% if trigger.id != 'finished' %}
+              {% set payload = dict(payload, progress=percent, progress_max=100) %}
+              {% endif %}
+              {% if final %}
+              {{ dict(payload, live_update=true, relevance_score=0.2) if repeat.item.apple else payload }}
+              {% else %}
+              {{ dict(payload, live_update=true, relevance_score=0.8,
+                      silent=trigger.id != 'alarm', alert_once=trigger.id != 'alarm') }}
+              {% endif %}
+  - if:
+      - condition: template
+        value_template: "{{ final }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input run_tag_helper
+        data:
+          value: ''
+
+mode: queued
+max: 10
