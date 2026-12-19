@@ -1,0 +1,143 @@
+blueprint:
+  name: Door left open
+  description: >
+    Sends a notification when a door has been open longer than the set time,
+    and clears it once the door closes. Optionally also notifies when
+    everyone has left the zone while doors are still open, listing those
+    doors. Each door gets its own notification tag.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/door-left-open.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    doors:
+      name: Doors
+      description: Door contact sensors to watch.
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class: door
+          multiple: true
+    open_for:
+      name: Open for
+      description: How long a door must be open before notifying.
+      default:
+        minutes: 10
+      selector:
+        duration: {}
+    notify_when_leaving:
+      name: Notify when everyone leaves
+      description: Also notify when the zone below becomes empty while a door is open.
+      default: true
+      selector:
+        boolean: {}
+    presence_zone:
+      name: Presence zone
+      description: The zone whose person count is watched, usually Home.
+      default: zone.home
+      selector:
+        entity:
+          domain: zone
+    notify_device:
+      name: Mobile devices
+      description: The Home Assistant Companion App devices that receive the notification.
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    title:
+      name: Title
+      default: Door open
+      selector:
+        text: {}
+
+mode: parallel
+max: 10
+
+variables:
+  doors: !input doors
+  open_for: !input open_for
+  notification_title: !input title
+  notify_device: !input notify_device
+  notify_actions: >-
+    {% set devices = [notify_device] if notify_device is string else notify_device %}
+    {% set ns = namespace(actions=[]) %}
+    {% for device in devices %}
+    {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
+    {% endfor %}
+    {{ ns.actions }}
+  open_minutes: >-
+    {% set d = open_for if open_for is mapping else {} %}
+    {{ (d.get('hours', 0) | int) * 60 + (d.get('minutes', 0) | int) + ((d.get('seconds', 0) | int) / 60) | round(0, 'ceil') | int }}
+  open_doors: "{{ doors | select('is_state', 'on') | map('state_attr', 'friendly_name') | list }}"
+
+triggers:
+  - trigger: door.opened
+    id: open
+    target:
+      entity_id: !input doors
+    options:
+      behavior: each
+      for: !input open_for
+  - trigger: door.closed
+    id: closed
+    target:
+      entity_id: !input doors
+    options:
+      behavior: each
+  - trigger: state
+    id: left
+    entity_id: !input presence_zone
+    to: "0"
+    enabled: !input notify_when_leaving
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: open
+        sequence:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ notification_title }}"
+                    message: "{{ trigger.to_state.name }} has been open for {{ open_minutes }} minutes"
+                    data:
+                      tag: "{{ trigger.entity_id | replace('.', '_') }}_open"
+                      group: doors_open
+                      notification_icon: mdi:door-open
+      - conditions:
+          - condition: trigger
+            id: closed
+        sequence:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    message: clear_notification
+                    data:
+                      tag: "{{ trigger.entity_id | replace('.', '_') }}_open"
+      - conditions:
+          - condition: trigger
+            id: left
+          - alias: A door is open
+            condition: template
+            value_template: "{{ open_doors | count > 0 }}"
+        sequence:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ notification_title }}"
+                    message: "Nobody is home and still open: {{ open_doors | join(', ') }}"
+                    data:
+                      tag: doors_open_away
+                      group: doors_open
+                      notification_icon: mdi:door-open

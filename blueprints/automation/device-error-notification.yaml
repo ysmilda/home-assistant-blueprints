@@ -3,6 +3,8 @@ blueprint:
   description: >
     Sends a notification when any of the selected error sensors reports an
     error, reading "{Device name} has gone into error state: {error code}".
+    Problem binary sensors (fault, S.M.A.R.T., power) count as an error
+    while they are on and read "{Device name} reports a problem: {sensor}".
     One automation watches every selected sensor; each sensor gets its own
     notification tag so a newer error replaces the previous one for that
     device. Optionally clears the notification once the error resolves.
@@ -11,10 +13,15 @@ blueprint:
   input:
     error_sensors:
       name: Error sensors
-      description: Sensors that report an error code or error state, one or more per device.
+      description: >
+        Sensors that report an error code or error state, one or more per
+        device, and problem binary sensors, which count as an error while on.
       selector:
         entity:
-          domain: sensor
+          filter:
+            - domain: sensor
+            - domain: binary_sensor
+              device_class: problem
           multiple: true
     ok_states:
       name: No-error states
@@ -71,13 +78,22 @@ variables:
     {% endfor %}
     {{ ns.actions }}
   ok_states: "{{ ok_states_input | map('lower') | list }}"
-  is_error: "{{ trigger.to_state.state | lower not in ok_states }}"
-  was_error: "{{ trigger.from_state.state | lower not in ok_states }}"
+  is_binary: "{{ trigger.entity_id.startswith('binary_sensor.') }}"
+  is_error: >-
+    {{ trigger.to_state.state == 'on' if is_binary
+       else trigger.to_state.state | lower not in ok_states }}
+  was_error: >-
+    {{ trigger.from_state.state == 'on' if is_binary
+       else trigger.from_state.state | lower not in ok_states }}
   error_code: "{{ trigger.to_state.state }}"
   device_name: >-
     {% set dev = device_id(trigger.entity_id) %}
     {{ device_attr(dev, 'name_by_user') or device_attr(dev, 'name')
        or trigger.to_state.name }}
+  # Entity name without the device name in front, e.g. "Fault" for "Flair 300 Fault".
+  problem_name: >-
+    {% set name = trigger.to_state.name %}
+    {{ name[device_name | length:] | trim if name.startswith(device_name ~ ' ') else name }}
   notification_tag: "{{ (trigger.entity_id | replace('.', '_')) ~ '_error' }}"
 triggers:
   - trigger: state
@@ -101,7 +117,9 @@ actions:
                 - action: "{{ repeat.item }}"
                   data:
                     title: "{{ notification_title }}"
-                    message: "{{ device_name }} has gone into error state: {{ error_code }}"
+                    message: >-
+                      {% if is_binary %}{{ device_name }} reports a problem: {{ problem_name }}
+                      {%- else %}{{ device_name }} has gone into error state: {{ error_code }}{% endif %}
                     data:
                       tag: "{{ notification_tag }}"
                       group: device_errors

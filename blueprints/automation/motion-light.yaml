@@ -1,0 +1,79 @@
+blueprint:
+  name: Motion light
+  description: >
+    Turns lights on when motion is detected and off once every motion
+    sensor has been clear for the off delay. A maximum on-time turns the
+    lights off even when a sensor never reports clear, for example because
+    it dropped off the network while it saw motion. New motion restarts the
+    timer.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/motion-light.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    motion:
+      name: Motion sensors
+      description: An area, floor, label or the motion sensors themselves.
+      selector:
+        target:
+          entity:
+            domain: binary_sensor
+            device_class:
+              - motion
+              - occupancy
+              - presence
+    lights:
+      name: Lights
+      description: The lights to switch, e.g. the same area.
+      selector:
+        target:
+          entity:
+            domain: light
+    off_delay:
+      name: Off delay
+      description: How long every sensor must be clear before the lights turn off.
+      default:
+        minutes: 2
+      selector:
+        duration: {}
+    max_on_time:
+      name: Maximum on-time
+      description: Turn the lights off after this long without a clear, as a safety net.
+      default:
+        minutes: 30
+      selector:
+        duration: {}
+    extra_conditions:
+      name: Extra conditions
+      description: Only turn the lights on when these conditions hold, e.g. someone is home.
+      default: []
+      selector:
+        condition: {}
+
+mode: restart
+max_exceeded: silent
+
+triggers:
+  - trigger: motion.detected
+    target: !input motion
+    options:
+      behavior: each
+
+conditions: !input extra_conditions
+
+actions:
+  - alias: Turn on the lights
+    action: light.turn_on
+    target: !input lights
+  - alias: Wait until every sensor has been clear for the off delay
+    wait_for_trigger:
+      - trigger: motion.cleared
+        target: !input motion
+        options:
+          behavior: all
+          for: !input off_delay
+    timeout: !input max_on_time
+    continue_on_timeout: true
+  - alias: Turn off the lights
+    action: light.turn_off
+    target: !input lights

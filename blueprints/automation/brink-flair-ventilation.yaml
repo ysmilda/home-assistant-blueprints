@@ -1,0 +1,194 @@
+blueprint:
+  name: Brink Flair demand ventilation
+  description: >
+    Sets a Brink Flair ventilation unit to low, normal or high from CO₂ and
+    humidity. Every sensor is considered on every change and the highest
+    level any sensor asks for wins, so a shower keeps the unit on high even
+    while CO₂ is low, and the other way round. The unit steps up after the
+    demand has lasted the raise delay and steps down only once every sensor
+    is below its threshold minus the hysteresis for the lower delay. Away
+    mode, other presets and a unit that is off are left alone.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/brink-flair-ventilation.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    devices:
+      name: Devices
+      icon: mdi:hvac
+      input:
+        fan:
+          name: Ventilation unit
+          description: The Brink Flair fan entity.
+          selector:
+            entity:
+              domain: fan
+              integration: brink_flair
+        co2_sensors:
+          name: CO₂ sensors
+          description: The highest reading of these sensors is used.
+          selector:
+            entity:
+              domain: sensor
+              device_class: carbon_dioxide
+              multiple: true
+        humidity_sensors:
+          name: Humidity sensors
+          description: The highest reading of these sensors is used, e.g. the bathroom.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: humidity
+              multiple: true
+    thresholds:
+      name: Thresholds
+      icon: mdi:tune-variant
+      collapsed: true
+      input:
+        co2_normal:
+          name: CO₂ for normal
+          default: 1000
+          selector:
+            number: {min: 400, max: 3000, step: 50, unit_of_measurement: ppm, mode: box}
+        co2_high:
+          name: CO₂ for high
+          default: 1500
+          selector:
+            number: {min: 400, max: 5000, step: 50, unit_of_measurement: ppm, mode: box}
+        co2_hysteresis:
+          name: CO₂ hysteresis
+          description: How far CO₂ must fall below a threshold before stepping down.
+          default: 50
+          selector:
+            number: {min: 0, max: 500, step: 10, unit_of_measurement: ppm, mode: box}
+        humidity_normal:
+          name: Humidity for normal
+          default: 80
+          selector:
+            number: {min: 30, max: 100, step: 1, unit_of_measurement: "%", mode: box}
+        humidity_high:
+          name: Humidity for high
+          default: 90
+          selector:
+            number: {min: 30, max: 100, step: 1, unit_of_measurement: "%", mode: box}
+        humidity_hysteresis:
+          name: Humidity hysteresis
+          description: How far humidity must fall below a threshold before stepping down.
+          default: 5
+          selector:
+            number: {min: 0, max: 30, step: 1, unit_of_measurement: "%", mode: box}
+    timing:
+      name: Timing
+      icon: mdi:timer-outline
+      collapsed: true
+      input:
+        raise_delay:
+          name: Raise delay
+          description: How long a higher demand must last before stepping up. 0 steps up at once.
+          default: 1
+          selector:
+            number: {min: 0, max: 30, step: 1, unit_of_measurement: min, mode: box}
+        lower_delay:
+          name: Lower delay
+          description: How long a lower demand must last before stepping down.
+          default: 5
+          selector:
+            number: {min: 0, max: 60, step: 1, unit_of_measurement: min, mode: box}
+
+mode: single
+max_exceeded: silent
+
+variables:
+  fan_entity: !input fan
+  co2_entities: !input co2_sensors
+  humidity_entities: !input humidity_sensors
+  co2_normal: !input co2_normal
+  co2_high: !input co2_high
+  co2_hyst: !input co2_hysteresis
+  hum_normal: !input humidity_normal
+  hum_high: !input humidity_high
+  hum_hyst: !input humidity_hysteresis
+  raise_delay: !input raise_delay
+  lower_delay: !input lower_delay
+  levels: [low, normal, high]
+  current: >-
+    {% set p = state_attr(fan_entity, 'preset_mode') %}
+    {{ levels.index(p) if is_state(fan_entity, 'on') and p in levels else -1 }}
+  # Level (0 low, 1 normal, 2 high) the sensors ask for when stepping up.
+  up: >-
+    {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
+    {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+    {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
+    {{ [2 if c > co2_high else 1 if c > co2_normal else 0,
+        2 if h > hum_high else 1 if h > hum_normal else 0] | max }}
+  # Level the sensors still hold when stepping down (thresholds minus hysteresis).
+  hold: >-
+    {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
+    {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+    {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
+    {{ [2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
+        2 if h > hum_high - hum_hyst else 1 if h > hum_normal - hum_hyst else 0] | max }}
+
+triggers:
+  - trigger: state
+    entity_id: !input co2_sensors
+  - trigger: state
+    entity_id: !input humidity_sensors
+  # Re-evaluates when no sensor changed, e.g. after a run that waited.
+  - trigger: time_pattern
+    minutes: /1
+
+conditions:
+  - alias: Unit is on low, normal or high, and the demand differs
+    condition: template
+    value_template: "{{ current >= 0 and (up > current or hold < current) }}"
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ up > current }}"
+    then:
+      - alias: Wait for the higher demand to last
+        if:
+          - condition: template
+            value_template: "{{ raise_delay > 0 }}"
+        then:
+          - wait_template: >-
+              {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
+              {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+              {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
+              {{ [2 if c > co2_high else 1 if c > co2_normal else 0,
+                  2 if h > hum_high else 1 if h > hum_normal else 0] | max <= current }}
+            timeout:
+              minutes: "{{ raise_delay }}"
+          - alias: Stop when the demand dropped back
+            condition: template
+            value_template: "{{ not wait.completed }}"
+      - action: fan.set_preset_mode
+        target:
+          entity_id: "{{ fan_entity }}"
+        data:
+          preset_mode: "{{ levels[up] }}"
+    else:
+      - alias: Wait for the lower demand to last
+        if:
+          - condition: template
+            value_template: "{{ lower_delay > 0 }}"
+        then:
+          - wait_template: >-
+              {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
+              {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+              {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
+              {{ [2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
+                  2 if h > hum_high - hum_hyst else 1 if h > hum_normal - hum_hyst else 0] | max >= current }}
+            timeout:
+              minutes: "{{ lower_delay }}"
+          - alias: Stop when the demand came back
+            condition: template
+            value_template: "{{ not wait.completed }}"
+      - action: fan.set_preset_mode
+        target:
+          entity_id: "{{ fan_entity }}"
+        data:
+          preset_mode: "{{ levels[hold] }}"

@@ -1,0 +1,148 @@
+blueprint:
+  name: Maintenance and supplies reminder
+  description: >
+    Sends a reminder when a device needs attention: a problem binary sensor
+    turns on (low toner, detergent low, filter due, ...) or a remaining-life
+    sensor drops below the threshold (filter life in %, brush time in
+    minutes, ...). The reminder reads "{Device}: {sensor}" and clears once
+    the sensor recovers, e.g. after a refill or a reset. Each sensor gets its
+    own notification tag. Sensors with different units need their own
+    automation, each with a fitting threshold.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/maintenance-reminder.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    attention_sensors:
+      name: Attention sensors
+      description: Binary sensors that turn on when something needs attention.
+      default: []
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
+    low_sensors:
+      name: Remaining-life sensors
+      description: Numeric sensors that need attention below the threshold.
+      default: []
+      selector:
+        entity:
+          domain: sensor
+          multiple: true
+    low_threshold:
+      name: Threshold
+      description: Remind when a remaining-life sensor drops below this value, in the sensors' own unit.
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    notify_device:
+      name: Mobile devices
+      description: The Home Assistant Companion App devices that receive the reminder.
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    title:
+      name: Title
+      default: Maintenance
+      selector:
+        text: {}
+    clear_on_recovery:
+      name: Clear when resolved
+      description: Clear the reminder once the sensor recovers.
+      default: true
+      selector:
+        boolean: {}
+
+mode: parallel
+max: 10
+
+variables:
+  clear_on_recovery: !input clear_on_recovery
+  notification_title: !input title
+  notify_device: !input notify_device
+  notify_actions: >-
+    {% set devices = [notify_device] if notify_device is string else notify_device %}
+    {% set ns = namespace(actions=[]) %}
+    {% for device in devices %}
+    {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
+    {% endfor %}
+    {{ ns.actions }}
+  device_name: >-
+    {% set dev = device_id(trigger.entity_id) %}
+    {{ device_attr(dev, 'name_by_user') or device_attr(dev, 'name')
+       or trigger.to_state.name }}
+  # Entity name without the device name in front, e.g. "Low toner" for "HL-L2370DN Low toner".
+  sensor_name: >-
+    {% set name = trigger.to_state.name %}
+    {{ name[device_name | length:] | trim if name.startswith(device_name ~ ' ') else name }}
+  unit: "{{ trigger.to_state.attributes.unit_of_measurement | default('') }}"
+  notification_tag: "{{ (trigger.entity_id | replace('.', '_')) ~ '_maintenance' }}"
+
+triggers:
+  - trigger: state
+    id: attention
+    entity_id: !input attention_sensors
+    to: "on"
+    not_from:
+      - unavailable
+      - unknown
+  - trigger: state
+    id: resolved
+    entity_id: !input attention_sensors
+    from: "on"
+    to: "off"
+  - trigger: numeric_state
+    id: attention
+    entity_id: !input low_sensors
+    below: !input low_threshold
+  - trigger: numeric_state
+    id: resolved
+    entity_id: !input low_sensors
+    above: !input low_threshold
+
+conditions:
+  - alias: A numeric sensor really crossed, not just came back from unavailable
+    condition: template
+    value_template: >-
+      {{ trigger.platform != 'numeric_state'
+         or (trigger.from_state is not none and is_number(trigger.from_state.state)) }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: attention
+        sequence:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ notification_title }}"
+                    message: >-
+                      {% if trigger.platform == 'numeric_state' %}{{ device_name }}: {{ sensor_name }} is at {{ trigger.to_state.state }}{{ ' ' ~ unit if unit else '' }}
+                      {%- else %}{{ device_name }}: {{ sensor_name }}{% endif %}
+                    data:
+                      tag: "{{ notification_tag }}"
+                      group: maintenance
+                      notification_icon: mdi:wrench-clock
+      - conditions:
+          - condition: trigger
+            id: resolved
+          - condition: template
+            value_template: "{{ clear_on_recovery }}"
+        sequence:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    message: clear_notification
+                    data:
+                      tag: "{{ notification_tag }}"
