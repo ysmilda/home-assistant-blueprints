@@ -1,0 +1,9 @@
+extends: default
+
+rules:
+  # Blueprints hold long URLs and Jinja templates.
+  line-length: disable
+  # Home Assistant doesn't use document start markers.
+  document-start: disable
+  truthy:
+    check-keys: false
