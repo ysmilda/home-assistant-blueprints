@@ -13,6 +13,8 @@ blueprint:
     earlier results, so a new print shows at the top.
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/prusalink-live-update.yaml
+  homeassistant:
+    min_version: "2024.10.0"
   input:
     printer:
       name: Printer status sensor
@@ -88,7 +90,8 @@ variables:
     }] %}
     {% endfor %}
     {{ ns.targets }}
-  base_tag: "{{ (printer | replace('sensor.', '')) ~ '_print' }}"
+  # Kept short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  base_tag: "{{ 'print_' ~ (printer | md5)[:8] }}"
   stored_tag: >-
     {% set tag = states(tag_helper) %}
     {{ tag if tag not in ['unknown', 'unavailable', 'none', ''] else '' }}

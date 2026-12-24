@@ -166,7 +166,8 @@ variables:
   remaining_s: >-
     {% set ts = as_timestamp(states(finish_entity), none) %}
     {{ (ts - now().timestamp()) | int if ts is not none and ts > now().timestamp() else 0 }}
-  base_tag: "{{ (machine_entity | replace('sensor.', '')) ~ '_run' }}"
+  # Kept short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  base_tag: "{{ 'laundry_' ~ (machine_entity | md5)[:8] ~ '_run' }}"
   stored_tag: >-
     {% set tag = states(tag_helper) %}
     {{ tag if tag not in ['unknown', 'unavailable', 'none', ''] else '' }}
