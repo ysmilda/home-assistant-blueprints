@@ -10,6 +10,8 @@ blueprint:
     device. Optionally clears the notification once the error resolves.
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/device-error-notification.yaml
+  homeassistant:
+    min_version: "2025.4.0"
   input:
     error_sensors:
       name: Error sensors
@@ -94,7 +96,8 @@ variables:
   problem_name: >-
     {% set name = trigger.to_state.name %}
     {{ name[device_name | length:] | trim if name.startswith(device_name ~ ' ') else name }}
-  notification_tag: "{{ (trigger.entity_id | replace('.', '_')) ~ '_error' }}"
+  # Hashed to stay short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  notification_tag: "{{ 'error_' ~ (trigger.entity_id | md5)[:8] }}"
 triggers:
   - trigger: state
     entity_id: !input error_sensors
@@ -115,6 +118,7 @@ actions:
               for_each: "{{ notify_actions }}"
               sequence:
                 - action: "{{ repeat.item }}"
+                  continue_on_error: true
                   data:
                     title: "{{ notification_title }}"
                     message: >-
@@ -133,6 +137,7 @@ actions:
               for_each: "{{ notify_actions }}"
               sequence:
                 - action: "{{ repeat.item }}"
+                  continue_on_error: true
                   data:
                     message: clear_notification
                     data:

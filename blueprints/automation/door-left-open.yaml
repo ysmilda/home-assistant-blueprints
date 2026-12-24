@@ -66,6 +66,8 @@ variables:
     {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
     {% endfor %}
     {{ ns.actions }}
+  # Hashed to stay short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  notification_tag: "{{ 'door_' ~ (trigger.entity_id | md5)[:8] }}"
   open_minutes: >-
     {% set d = open_for if open_for is mapping else {} %}
     {{ (d.get('hours', 0) | int) * 60 + (d.get('minutes', 0) | int) + ((d.get('seconds', 0) | int) / 60) | round(0, 'ceil') | int }}
@@ -106,7 +108,7 @@ actions:
                     title: "{{ notification_title }}"
                     message: "{{ trigger.to_state.name }} has been open for {{ open_minutes }} minutes"
                     data:
-                      tag: "{{ trigger.entity_id | replace('.', '_') }}_open"
+                      tag: "{{ notification_tag }}"
                       group: doors_open
                       notification_icon: mdi:door-open
       - conditions:
@@ -121,7 +123,7 @@ actions:
                   data:
                     message: clear_notification
                     data:
-                      tag: "{{ trigger.entity_id | replace('.', '_') }}_open"
+                      tag: "{{ notification_tag }}"
       - conditions:
           - condition: trigger
             id: left

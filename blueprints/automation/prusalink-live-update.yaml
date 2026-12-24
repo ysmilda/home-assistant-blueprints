@@ -14,7 +14,7 @@ blueprint:
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/prusalink-live-update.yaml
   homeassistant:
-    min_version: "2024.10.0"
+    min_version: "2025.4.0"
   input:
     printer:
       name: Printer status sensor
@@ -199,6 +199,7 @@ actions:
               for_each: "{{ notify_targets }}"
               sequence:
                 - action: "{{ repeat.item.action }}"
+                  continue_on_error: true
                   data:
                     title: "{{ notification_title }}"
                     message: Started printing
@@ -223,6 +224,7 @@ actions:
               for_each: "{{ notify_targets }}"
               sequence:
                 - action: "{{ repeat.item.action }}"
+                  continue_on_error: true
                   data:
                     title: "{{ notification_title }}"
                     message: "Paused at {{ progress_pct }}%"
@@ -263,6 +265,7 @@ actions:
                   for_each: "{{ notify_targets }}"
                   sequence:
                     - action: "{{ repeat.item.action }}"
+                      continue_on_error: true
                       data:
                         title: "{{ notification_title }}"
                         message: "Printing · {{ progress_pct }}%"
@@ -287,6 +290,7 @@ actions:
                   for_each: "{{ notify_targets }}"
                   sequence:
                     - action: "{{ repeat.item.action }}"
+                      continue_on_error: true
                       data:
                         title: "{{ notification_title }}"
                         message: "Printing · {{ progress_pct }}%"
@@ -340,6 +344,7 @@ actions:
               for_each: "{{ notify_targets }}"
               sequence:
                 - action: "{{ repeat.item.action }}"
+                  continue_on_error: true
                   data:
                     title: "{{ notification_title }}"
                     message: "{{ final_message }}"
@@ -365,6 +370,7 @@ actions:
               for_each: "{{ notify_targets }}"
               sequence:
                 - action: "{{ repeat.item.action }}"
+                  continue_on_error: true
                   data:
                     title: "{{ notification_title }}"
                     message: Printer offline

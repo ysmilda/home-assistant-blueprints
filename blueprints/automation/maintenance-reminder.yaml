@@ -11,7 +11,7 @@ blueprint:
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/maintenance-reminder.yaml
   homeassistant:
-    min_version: "2024.10.0"
+    min_version: "2025.4.0"
   input:
     attention_sensors:
       name: Attention sensors
@@ -80,7 +80,8 @@ variables:
     {% set name = trigger.to_state.name %}
     {{ name[device_name | length:] | trim if name.startswith(device_name ~ ' ') else name }}
   unit: "{{ trigger.to_state.attributes.unit_of_measurement | default('') }}"
-  notification_tag: "{{ (trigger.entity_id | replace('.', '_')) ~ '_maintenance' }}"
+  # Hashed to stay short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  notification_tag: "{{ 'maintenance_' ~ (trigger.entity_id | md5)[:8] }}"
 
 triggers:
   - trigger: state
