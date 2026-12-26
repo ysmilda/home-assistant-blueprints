@@ -1,0 +1,78 @@
+blueprint:
+  name: Pause music when everyone leaves
+  description: >
+    Pauses the speakers that are playing once a zone, usually Home, has been
+    empty for a while. Grouped speakers are paused through their group
+    leader. Sources such as a TV input can be left alone.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/pause-music-when-away.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    speakers:
+      name: Speakers
+      description: The media players to pause.
+      selector:
+        entity:
+          domain: media_player
+          multiple: true
+    presence_zone:
+      name: Presence zone
+      description: The zone whose person count is watched, usually Home.
+      default: zone.home
+      selector:
+        entity:
+          domain: zone
+    empty_for:
+      name: Empty for
+      description: >
+        How long the zone must be empty before the music pauses. A short delay
+        ignores a phone that briefly loses its location.
+      default:
+        minutes: 2
+      selector:
+        duration: {}
+    ignored_sources:
+      name: Ignored sources
+      description: Leave a speaker alone while it plays one of these sources.
+      default:
+        - TV
+      selector:
+        text:
+          multiple: true
+
+mode: single
+max_exceeded: silent
+
+variables:
+  speakers: !input speakers
+  ignored_sources: !input ignored_sources
+
+triggers:
+  - trigger: zone.occupancy_cleared
+    options:
+      zone: !input presence_zone
+      for: !input empty_for
+
+actions:
+  - variables:
+      # The first group member is the leader, which controls the whole group.
+      playing: >-
+        {% set ignored = ignored_sources | map('lower') | list %}
+        {% set ns = namespace(players=[]) %}
+        {% for speaker in speakers if is_state(speaker, ['playing', 'buffering']) %}
+        {% set leader = (state_attr(speaker, 'group_members') or [speaker])[0] %}
+        {% set sources = [state_attr(speaker, 'source'), state_attr(leader, 'source')] | select('string') | map('lower') | list %}
+        {% if sources | select('in', ignored) | list | count == 0 %}
+        {% set ns.players = ns.players + [leader] %}
+        {% endif %}
+        {% endfor %}
+        {{ ns.players | unique | list }}
+  - repeat:
+      for_each: "{{ playing }}"
+      sequence:
+        - alias: Pause the speaker, or the leader of its group
+          action: media_player.media_pause
+          target:
+            entity_id: "{{ repeat.item }}"
+          continue_on_error: true

@@ -1,0 +1,207 @@
+blueprint:
+  name: Smoke and water leak alarm
+  description: >
+    Sends a critical alert when a smoke, water leak, gas or carbon monoxide
+    sensor goes off, and an all-clear once every sensor that went off reports
+    clear again. A sensor that drops off the network during an alarm does not
+    count as clear. Optionally runs your own actions on alarm and on
+    all-clear, such as sounding sirens or closing a water valve. This is an
+    addition to certified detectors, not a replacement.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/smoke-water-leak-alarm.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    sensors:
+      name: Sensors
+      description: The smoke, water leak, gas and carbon monoxide sensors to watch.
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class:
+            - smoke
+            - moisture
+            - gas
+            - carbon_monoxide
+          multiple: true
+    notify_device:
+      name: Mobile devices
+      description: The Home Assistant Companion App devices that receive the alert.
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    clear_delay:
+      name: Clear delay
+      description: How long every sensor must be clear before the all-clear.
+      default:
+        minutes: 1
+      selector:
+        duration: {}
+    critical:
+      name: Critical alert
+      description: >
+        Sound the alert even when the phone is silent or in Do Not Disturb.
+        iPhones must allow critical alerts in the Companion App settings.
+      default: true
+      selector:
+        boolean: {}
+    title:
+      name: Title
+      description: Leave empty to name the kind of alarm, e.g. "Smoke detected".
+      default: ""
+      selector:
+        text: {}
+    alarm_actions:
+      name: Extra actions on alarm
+      description: >
+        Run after the alert, each time another sensor goes off. Keep them
+        short, since new alarms wait for them. The variable new_sensors lists
+        the entity IDs that just went off.
+      default: []
+      selector:
+        action: {}
+    clear_actions:
+      name: Extra actions on all-clear
+      description: Run after the all-clear, e.g. to silence sirens.
+      default: []
+      selector:
+        action: {}
+
+# One run follows an alarm from the first sensor to the all-clear. It watches
+# every sensor itself, so triggers during the run can be dropped.
+mode: single
+max_exceeded: silent
+
+variables:
+  sensors: !input sensors
+  notify_device: !input notify_device
+  clear_delay: !input clear_delay
+  critical: !input critical
+  custom_title: !input title
+  # Skips deleted phones: continue_on_error doesn't cover an action that is missing.
+  phones: >-
+    {% set devices = [notify_device] if notify_device is string else notify_device %}
+    {% set ns = namespace(phones=[]) %}
+    {% for device in devices if device_attr(device, 'name') %}
+    {% set ns.phones = ns.phones + [{
+      'action': 'notify.mobile_app_' ~ (device_attr(device, 'name') | slugify),
+      'apple': device_attr(device, 'manufacturer') == 'Apple',
+    }] %}
+    {% endfor %}
+    {{ ns.phones }}
+  clear_seconds: >-
+    {% set d = clear_delay if clear_delay is mapping else {} %}
+    {{ (d.get('days', 0) | int) * 86400 + (d.get('hours', 0) | int) * 3600
+       + (d.get('minutes', 0) | int) * 60 + (d.get('seconds', 0) | int) }}
+  # Hashed to stay short: iOS rejects a tag (the APNs collapse id) over 64 bytes.
+  notification_tag: "{{ 'alarm_' ~ (this.entity_id | md5)[:8] }}"
+
+triggers:
+  # Without from or not_from on purpose: a sensor that comes back from
+  # unavailable and reports an alarm is a real alarm.
+  - trigger: state
+    entity_id: !input sensors
+    to: "on"
+  - trigger: homeassistant
+    event: start
+
+actions:
+  - variables:
+      # Sensors that went off and have not reported clear since.
+      alarmed: []
+      new_sensors: >-
+        {% set triggered = [trigger.entity_id] if trigger.platform | default('') == 'state' else [] %}
+        {{ (triggered + (sensors | select('is_state', 'on') | list)) | unique | list }}
+  - alias: A sensor went off
+    condition: template
+    value_template: "{{ new_sensors | count > 0 }}"
+  - alias: Follow the alarm until every sensor is clear
+    repeat:
+      sequence:
+        - variables:
+            alarmed: "{{ alarmed + new_sensors }}"
+        - alias: Alert when another sensor went off
+          if:
+            - condition: template
+              value_template: "{{ new_sensors | count > 0 }}"
+          then:
+            - variables:
+                alarm_title: >-
+                  {% set titles = {
+                    'smoke': 'Smoke detected',
+                    'moisture': 'Water leak detected',
+                    'gas': 'Gas detected',
+                    'carbon_monoxide': 'Carbon monoxide detected',
+                  } %}
+                  {% set ns = namespace(titles=[]) %}
+                  {% for sensor in alarmed %}
+                  {% set ns.titles = ns.titles + [titles.get(state_attr(sensor, 'device_class'), 'Alarm')] %}
+                  {% endfor %}
+                  {{ custom_title or (ns.titles | unique | join(', ')) }}
+                alarm_message: >-
+                  {% set ns = namespace(places=[]) %}
+                  {% for sensor in alarmed %}
+                  {% set device = device_id(sensor) %}
+                  {% set name = (device_attr(device, 'name_by_user') or device_attr(device, 'name')) if device else none %}
+                  {% set area = area_name(sensor) %}
+                  {% set ns.places = ns.places + [(name or state_attr(sensor, 'friendly_name') or sensor) ~ (' (' ~ area ~ ')' if area else '')] %}
+                  {% endfor %}
+                  {{ ns.places | join(', ') }}
+            - repeat:
+                for_each: "{{ phones }}"
+                sequence:
+                  - action: "{{ repeat.item.action }}"
+                    continue_on_error: true
+                    data:
+                      title: "{{ alarm_title }}"
+                      message: "{{ alarm_message }}"
+                      data: >-
+                        {% set base = {'tag': notification_tag} %}
+                        {% if not critical %}
+                        {{ base }}
+                        {% elif repeat.item.apple %}
+                        {{ dict(base, push={'sound': {'name': 'default', 'critical': 1, 'volume': 1}}) }}
+                        {% else %}
+                        {{ dict(base, ttl=0, priority='high', channel='alarm_stream') }}
+                        {% endif %}
+            - alias: Extra actions on alarm
+              continue_on_error: true
+              sequence: !input alarm_actions
+        - variables:
+            # Only "off" counts as clear. An unavailable sensor stays alarmed.
+            alarmed: "{{ alarmed | reject('is_state', 'off') | list }}"
+        - alias: Wait for another alarm or a sensor to clear
+          wait_template: >-
+            {{ sensors | select('is_state', 'on') | reject('in', alarmed) | list | count > 0
+               or alarmed | select('is_state', 'off') | list | count > 0 }}
+          # While a sensor is still alarmed, the timeout only starts another round.
+          timeout: "{{ 3600 if alarmed | count > 0 else clear_seconds }}"
+          continue_on_timeout: true
+        - variables:
+            new_sensors: "{{ sensors | select('is_state', 'on') | reject('in', alarmed) | list }}"
+            all_clear: "{{ alarmed | count == 0 and not wait.completed }}"
+      until:
+        - condition: template
+          value_template: "{{ all_clear }}"
+  - variables:
+      silent_sensors: >-
+        {% set ns = namespace(names=[]) %}
+        {% for sensor in sensors if states(sensor) in ['unavailable', 'unknown'] %}
+        {% set ns.names = ns.names + [state_attr(sensor, 'friendly_name') or sensor] %}
+        {% endfor %}
+        {{ ns.names }}
+  - repeat:
+      for_each: "{{ phones }}"
+      sequence:
+        - action: "{{ repeat.item.action }}"
+          continue_on_error: true
+          data:
+            title: All clear
+            message: >-
+              Every sensor that went off is clear again.
+              {%- if silent_sensors %} No data from: {{ silent_sensors | join(', ') }}.{% endif %}
+            data:
+              tag: "{{ notification_tag }}"
+  - alias: Extra actions on all-clear
+    sequence: !input clear_actions
