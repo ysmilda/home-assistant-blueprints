@@ -51,7 +51,6 @@ blueprint:
         condition: {}
 
 mode: restart
-max_exceeded: silent
 
 triggers:
   - trigger: motion.detected
