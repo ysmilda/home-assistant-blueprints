@@ -1,0 +1,399 @@
+blueprint:
+  name: Water heater legionella protection
+  description: >
+    Regularly heats a water heater's tank to a disinfection temperature and
+    keeps it there, preferably on surplus energy. From the earliest day a
+    cycle starts as soon as there is enough surplus (or a cheap-energy entity
+    is on). Without any, it starts anyway on the latest day. A started cycle
+    always finishes, also when the surplus disappears. A cycle counts only once
+    the tank stayed hot for the whole hold time, and one that the heater runs
+    by itself counts too.
+
+
+    Needs a date and time helper that stores the last completed cycle.
+
+
+    **Scalding risk:** water of 60 °C burns within seconds. Use this only with
+    a thermostatic mixing valve or taps that limit the temperature. It treats
+    the tank, not the pipes: flush taps that are rarely used. It is no
+    replacement for the heater's own protection or for local regulations.
+  domain: automation
+  source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/water-heater-legionella.yaml
+  homeassistant:
+    min_version: "2025.4.0"
+  input:
+    devices:
+      name: Water heater
+      icon: mdi:water-boiler
+      input:
+        water_heater:
+          name: Water heater
+          description: Must support setting a target temperature up to the disinfection temperature.
+          selector:
+            entity:
+              domain: water_heater
+        last_cycle:
+          name: Last cycle helper
+          description: >
+            A date and time helper, used only by this automation. A new helper
+            starts at today; set it to an old date to run the first cycle soon.
+          selector:
+            entity:
+              domain: input_datetime
+        normal_temperature:
+          name: Normal temperature
+          description: Target temperature to return to after a cycle.
+          default: 55
+          selector:
+            number: {min: 30, max: 180, step: 0.5, unit_of_measurement: "°", mode: box}
+        temperature_sensor:
+          name: Tank temperature sensor
+          description: Optional. Used instead of the temperature the water heater reports.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: temperature
+    surplus:
+      name: Surplus energy
+      icon: mdi:solar-power
+      input:
+        surplus_sensor:
+          name: Surplus power sensor
+          description: Optional. Power exported to the grid, in W or kW.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: power
+        surplus_negative:
+          name: Export is negative
+          description: Turn on for a grid power sensor that goes below zero while exporting.
+          default: false
+          selector:
+            boolean: {}
+        surplus_threshold:
+          name: Surplus needed
+          description: Around the power the heater uses, so that the cycle runs on the surplus.
+          default: 1500
+          selector:
+            number: {min: 100, max: 20000, step: 50, unit_of_measurement: W, mode: box}
+        surplus_duration:
+          name: Surplus duration
+          description: How long the surplus must last before a cycle starts, to ignore short peaks.
+          default: 10
+          selector:
+            number: {min: 0, max: 120, step: 1, unit_of_measurement: min, mode: box}
+        cheap_energy:
+          name: Cheap energy
+          description: Optional. Being on counts as surplus, e.g. a low tariff, a schedule or a solar forecast.
+          default: []
+          selector:
+            entity:
+              domain: [binary_sensor, input_boolean, schedule]
+    planning:
+      name: Planning
+      icon: mdi:calendar-clock
+      collapsed: true
+      input:
+        earliest_days:
+          name: Earliest
+          description: Days after the last cycle from which surplus energy may start a new one.
+          default: 5
+          selector:
+            number: {min: 1, max: 30, step: 1, unit_of_measurement: days, mode: box}
+        latest_days:
+          name: Latest
+          description: Days after the last cycle on which a new one starts without surplus.
+          default: 7
+          selector:
+            number: {min: 1, max: 30, step: 1, unit_of_measurement: days, mode: box}
+        fallback_time:
+          name: Start time without surplus
+          description: Time on the latest day at which the cycle starts without surplus.
+          default: "13:00:00"
+          selector:
+            time: {}
+    cycle:
+      name: Disinfection cycle
+      icon: mdi:thermometer-high
+      collapsed: true
+      input:
+        cycle_temperature:
+          name: Disinfection temperature
+          description: Target temperature during a cycle. May not exceed the heater's maximum.
+          default: 60
+          selector:
+            number: {min: 50, max: 180, step: 0.5, unit_of_measurement: "°", mode: box}
+        tolerance:
+          name: Tolerance
+          description: >
+            How far the tank may stay below the disinfection temperature and
+            still count as hot. Many heaters stop just short of their target.
+          default: 1
+          selector:
+            number: {min: 0, max: 5, step: 0.5, unit_of_measurement: "°", mode: box}
+        hold_minutes:
+          name: Hold time
+          description: >
+            How long the tank must stay hot without interruption. Lower
+            temperatures need much longer: roughly 2 minutes at 65 °C, half an
+            hour at 60 °C and 6 hours at 55 °C.
+          default: 60
+          selector:
+            number: {min: 5, max: 720, step: 5, unit_of_measurement: min, mode: box}
+        max_hours:
+          name: Maximum duration
+          description: A cycle that takes longer has failed. It is retried after 12 hours.
+          default: 8
+          selector:
+            number: {min: 1, max: 24, step: 1, unit_of_measurement: h, mode: box}
+        cycle_mode:
+          name: Operation mode during a cycle
+          description: Optional, e.g. performance to heat faster. Needs a normal operation mode too.
+          default: ""
+          selector:
+            select:
+              custom_value: true
+              options: [eco, electric, gas, heat_pump, high_demand, performance]
+        normal_mode:
+          name: Normal operation mode
+          description: Operation mode to return to after a cycle.
+          default: ""
+          selector:
+            select:
+              custom_value: true
+              options: [eco, electric, gas, heat_pump, high_demand, performance]
+    notifications:
+      name: Notifications
+      icon: mdi:bell-outline
+      collapsed: true
+      input:
+        notify_device:
+          name: Mobile devices
+          description: Optional. The Home Assistant Companion App devices that hear about a failed cycle.
+          default: []
+          selector:
+            device:
+              integration: mobile_app
+              multiple: true
+        notify_success:
+          name: Also notify when a cycle completes
+          default: false
+          selector:
+            boolean: {}
+
+# One cycle at a time. Whatever fires during a cycle is picked up by a later tick.
+mode: single
+max_exceeded: silent
+# The ticks would otherwise push the trace of a real cycle out within hours.
+trace:
+  stored_traces: 60
+
+# The trigger templates need the inputs as well, so they are set here.
+trigger_variables:
+  heater: !input water_heater
+  last_cycle: !input last_cycle
+  temperature_sensor: !input temperature_sensor
+  surplus_sensor: !input surplus_sensor
+  surplus_negative: !input surplus_negative
+  surplus_threshold: !input surplus_threshold
+  cheap_energy: !input cheap_energy
+  earliest_days: !input earliest_days
+  cycle_temperature: !input cycle_temperature
+  tolerance: !input tolerance
+
+variables:
+  normal_temperature: !input normal_temperature
+  latest_days: !input latest_days
+  fallback_time: !input fallback_time
+  hold_minutes: !input hold_minutes
+  max_hours: !input max_hours
+  cycle_mode: !input cycle_mode
+  normal_mode: !input normal_mode
+  notify_success: !input notify_success
+  notify_device: !input notify_device
+  notify_actions: >-
+    {% set devices = [notify_device] if notify_device is string else notify_device %}
+    {% set ns = namespace(actions=[]) %}
+    {% for device in devices %}
+    {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
+    {% endfor %}
+    {{ ns.actions }}
+  notification_tag: "{{ 'legionella_' ~ (heater | md5)[:8] }}"
+  # Calendar days, so that the start time doesn't shift a bit later every cycle.
+  # A helper without a date can't store a cycle: -1 keeps it from starting one.
+  days_since: >-
+    {% if state_attr(last_cycle, 'has_date') %}
+    {{ (now().date() - (state_attr(last_cycle, 'timestamp') | as_datetime | as_local).date()).days }}
+    {% else %}-1{% endif %}
+  # The target temperature is still raised: a restart or reload cut a cycle off.
+  interrupted: >-
+    {% set target = state_attr(heater, 'temperature') %}
+    {{ is_number(target) and normal_temperature < cycle_temperature
+       and (target - cycle_temperature) | abs < 0.3 }}
+  # last_triggered only counts runs that got past the conditions.
+  recently_tried: >-
+    {% set last = this.attributes.last_triggered | default(none) %}
+    {{ last is not none and now() - (last | as_datetime) < timedelta(hours=12) }}
+
+triggers:
+  - alias: Surplus energy lasted while a cycle is allowed
+    trigger: template
+    id: surplus
+    value_template: >-
+      {% set power = states(surplus_sensor) if surplus_sensor else none %}
+      {% set unit = state_attr(surplus_sensor, 'unit_of_measurement') if surplus_sensor else none %}
+      {% set factor = {'W': 1, 'kW': 1000, 'MW': 1000000}.get(unit, 1) * (-1 if surplus_negative else 1) %}
+      {{ ((is_number(power) and power | float(0) * factor >= surplus_threshold)
+          or (cheap_energy and is_state(cheap_energy, 'on')) | bool(false))
+         and state_attr(last_cycle, 'has_date') is true
+         and (now().date() - (state_attr(last_cycle, 'timestamp') | as_datetime | as_local).date()).days
+             >= earliest_days }}
+    for:
+      minutes: !input surplus_duration
+  - alias: Tank stayed hot without this automation
+    trigger: template
+    id: held
+    value_template: >-
+      {% set t = states(temperature_sensor) if temperature_sensor else state_attr(heater, 'current_temperature') %}
+      {{ is_number(t) and t | float(0) >= cycle_temperature - tolerance }}
+    for:
+      minutes: !input hold_minutes
+  - trigger: time
+    at: !input fallback_time
+  # Catches up after a restart, a failed cycle or a heater that was off.
+  - trigger: time_pattern
+    minutes: /30
+
+conditions:
+  - alias: Tank was hot, a cycle was cut off, or a new cycle is due
+    condition: template
+    value_template: >-
+      {% set overdue = days_since > latest_days
+         or (days_since == latest_days and now() >= today_at(fallback_time)) %}
+      {{ trigger.id == 'held'
+         or (not is_state(heater, 'off')
+             and (interrupted or ((trigger.id == 'surplus' or overdue) and not recently_tried))) }}
+
+actions:
+  - alias: Run a cycle, unless the tank was already hot long enough
+    if:
+      - condition: template
+        value_template: "{{ trigger.id | default('') != 'held' }}"
+    then:
+      - variables:
+          deadline: "{{ now().timestamp() + max_hours * 3600 }}"
+          held: false
+      - alias: Wait for a heater that is unavailable
+        wait_template: "{{ states(heater) not in ['unavailable', 'unknown'] }}"
+        timeout:
+          hours: "{{ max_hours }}"
+      # Mode first: some heaters change the target temperature along with the mode.
+      - if:
+          - condition: template
+            value_template: "{{ cycle_mode != '' and normal_mode != '' }}"
+        then:
+          - action: water_heater.set_operation_mode
+            continue_on_error: true
+            target:
+              entity_id: "{{ heater }}"
+            data:
+              operation_mode: "{{ cycle_mode }}"
+      # On an error the tank stays too cold, which ends in the failure below.
+      - action: water_heater.set_temperature
+        continue_on_error: true
+        target:
+          entity_id: "{{ heater }}"
+        data:
+          temperature: "{{ cycle_temperature }}"
+      - repeat:
+          sequence:
+            - alias: Wait until the tank is hot
+              wait_template: >-
+                {% set t = states(temperature_sensor) if temperature_sensor else state_attr(heater, 'current_temperature') %}
+                {{ is_number(t) and t | float(0) >= cycle_temperature - tolerance }}
+              timeout:
+                seconds: "{{ [deadline - now().timestamp(), 1] | max | int }}"
+            # Completes at once when the tank never got hot. A missing reading
+            # restarts the hold time, since nobody knows the temperature then.
+            - alias: Stay hot for the hold time, or notice that it cools down
+              wait_template: >-
+                {% set t = states(temperature_sensor) if temperature_sensor else state_attr(heater, 'current_temperature') %}
+                {{ not (is_number(t) and t | float(0) >= cycle_temperature - tolerance) }}
+              timeout:
+                minutes: "{{ hold_minutes }}"
+            - variables:
+                held: "{{ not wait.completed }}"
+          until:
+            - condition: template
+              value_template: "{{ held or now().timestamp() >= deadline }}"
+      - alias: Return to the normal mode, unless someone turned the heater off
+        if:
+          - condition: template
+            value_template: "{{ cycle_mode != '' and normal_mode != '' and not is_state(heater, 'off') }}"
+        then:
+          - action: water_heater.set_operation_mode
+            continue_on_error: true
+            target:
+              entity_id: "{{ heater }}"
+            data:
+              operation_mode: "{{ normal_mode }}"
+      - action: water_heater.set_temperature
+        continue_on_error: true
+        target:
+          entity_id: "{{ heater }}"
+        data:
+          temperature: "{{ normal_temperature }}"
+      - alias: Report a failed cycle and stop
+        if:
+          - condition: template
+            value_template: "{{ not held }}"
+        then:
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: Legionella protection failed
+                    message: >-
+                      {{ state_attr(heater, 'friendly_name') or heater }} did not stay at
+                      {{ cycle_temperature - tolerance }}° for {{ hold_minutes | int }} minutes.
+                      Last completed cycle: {{ days_since }} days ago.
+                    data:
+                      tag: "{{ notification_tag }}"
+                      group: legionella
+                      notification_icon: mdi:water-boiler-alert
+          - stop: The tank did not stay hot long enough
+            error: true
+  - action: input_datetime.set_datetime
+    target:
+      entity_id: "{{ last_cycle }}"
+    data:
+      timestamp: "{{ now().timestamp() }}"
+  - alias: Report the completed cycle, or clear an earlier failure
+    repeat:
+      for_each: "{{ notify_actions }}"
+      sequence:
+        - if:
+            - condition: template
+              value_template: "{{ notify_success }}"
+          then:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: Legionella protection
+                message: >-
+                  {{ state_attr(heater, 'friendly_name') or heater }} completed a disinfection cycle.
+                data:
+                  tag: "{{ notification_tag }}"
+                  group: legionella
+                  notification_icon: mdi:water-boiler
+          else:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                message: clear_notification
+                data:
+                  tag: "{{ notification_tag }}"
