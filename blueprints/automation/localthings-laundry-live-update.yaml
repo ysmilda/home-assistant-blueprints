@@ -138,7 +138,7 @@ variables:
   notify_targets: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
     {% set ns = namespace(targets=[]) %}
-    {% for device in devices %}
+    {% for device in devices if device_attr(device, 'name') %}
     {% set ns.targets = ns.targets + [{
       'action': 'notify.mobile_app_' ~ (device_attr(device, 'name') | slugify),
       'apple': device_attr(device, 'manufacturer') == 'Apple'
@@ -173,9 +173,11 @@ variables:
     {{ tag if tag not in ['unknown', 'unavailable', 'none', ''] else '' }}
   tracking: "{{ stored_tag != '' }}"
   # A cycle that is already running when HA restarts or the automation is created is picked up too.
+  # Not in the finish phase: the machine can stay active for a while after the result was sent.
   new_run: >-
     {{ not tracking and (trigger.id == 'started'
-       or (trigger.id in ['progress', 'paused'] and running)) }}
+       or (trigger.id in ['progress', 'paused'] and running
+           and not is_state(phase_entity, 'finish'))) }}
   activity_tag: >-
     {{ base_tag ~ '_' ~ (now() | as_timestamp | int) if new_run
        else (stored_tag if tracking else base_tag) }}
@@ -208,10 +210,15 @@ triggers:
     from:
       - active
       - pause
+      - unavailable
+      - unknown
     to: idle
   - trigger: state
     id: alarm
     entity_id: !input alarm_code
+    not_from:
+      - unavailable
+      - unknown
     not_to:
       - none
       - unknown
@@ -243,6 +250,13 @@ conditions:
             != (trigger.from_state.state | int(0)) // progress_step }}
 
 actions:
+  # The variables date from the trigger; a run queued before this one can have
+  # ended or started the cycle since.
+  - alias: The tracked cycle is still the same
+    condition: template
+    value_template: >-
+      {% set tag = states(tag_helper) %}
+      {{ (tag if tag not in ['unknown', 'unavailable', 'none', ''] else '') == stored_tag }}
   - if:
       - condition: template
         value_template: "{{ new_run }}"
@@ -261,9 +275,9 @@ actions:
         timeout:
           seconds: 15
         continue_on_timeout: true
-      - alias: Leave a finished cycle to the finish run queued behind this one
-        condition: template
-        value_template: "{{ not wait.completed }}"
+  - alias: Leave a finished cycle to the finish run queued behind this one
+    condition: template
+    value_template: "{{ trigger.id != 'stopped' or not is_state(phase_entity, 'finish') }}"
   - variables:
       message: >-
         {%- if trigger.id == 'finished' -%}Done

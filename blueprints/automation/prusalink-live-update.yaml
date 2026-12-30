@@ -31,6 +31,28 @@ blueprint:
         entity:
           domain: sensor
           integration: prusalink
+    filename_sensor:
+      name: File name sensor
+      description: >
+        Optional. The PrusaLink file name sensor for the same printer. Needed
+        when its entity ID is not that of the status sensor plus _filename.
+      default: []
+      selector:
+        entity:
+          domain: sensor
+          integration: prusalink
+    finish_sensor:
+      name: Print finish sensor
+      description: >
+        Optional. The PrusaLink print finish sensor for the same printer, used
+        for the countdown. Needed when its entity ID is not that of the status
+        sensor plus _print_finish.
+      default: []
+      selector:
+        entity:
+          domain: sensor
+          device_class: timestamp
+          integration: prusalink
     notify_device:
       name: Mobile devices
       description: The Home Assistant Companion App devices that show the Live Activity / Live Update.
@@ -74,6 +96,8 @@ blueprint:
 variables:
   printer: !input printer
   progress_entity: !input progress
+  filename_sensor: !input filename_sensor
+  finish_sensor: !input finish_sensor
   tag_helper: !input print_tag_helper
   notify_device: !input notify_device
   notification_url: !input notification_url
@@ -83,7 +107,7 @@ variables:
   notify_targets: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
     {% set ns = namespace(targets=[]) %}
-    {% for device in devices %}
+    {% for device in devices if device_attr(device, 'name') %}
     {% set ns.targets = ns.targets + [{
       'action': 'notify.mobile_app_' ~ (device_attr(device, 'name') | slugify),
       'apple': device_attr(device, 'manufacturer') == 'Apple'
@@ -98,11 +122,11 @@ variables:
   activity_tag: "{{ stored_tag if stored_tag else base_tag }}"
   printer_state: "{{ states(printer) }}"
   progress_pct: "{{ states(progress_entity) | int(0) }}"
-  filename: "{{ states(printer ~ '_filename') }}"
+  filename: "{{ states(filename_sensor or printer ~ '_filename') }}"
   notification_title: >-
     {{ filename if filename not in ['unknown', 'unavailable', 'none', ''] else 'PrusaLink print' }}
   print_finish_ts: >-
-    {% set raw = states(printer ~ '_print_finish') %}
+    {% set raw = states(finish_sensor or printer ~ '_print_finish') %}
     {% if raw in ['unknown', 'unavailable', 'none', ''] %}
     {{ 0 }}
     {% else %}
@@ -247,9 +271,7 @@ actions:
             id: progress
           - condition: state
             entity_id: !input printer
-            state:
-              - printing
-              - paused
+            state: printing
           - alias: Progress crossed a new step
             condition: template
             value_template: >-

@@ -216,7 +216,7 @@ variables:
   notify_actions: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
     {% set ns = namespace(actions=[]) %}
-    {% for device in devices %}
+    {% for device in devices if device_attr(device, 'name') %}
     {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
     {% endfor %}
     {{ ns.actions }}

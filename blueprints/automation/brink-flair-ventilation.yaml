@@ -116,18 +116,21 @@ variables:
     {% set p = state_attr(fan_entity, 'preset_mode') %}
     {{ levels.index(p) if is_state(fan_entity, 'on') and p in levels else -1 }}
   # Level (0 low, 1 normal, 2 high) the sensors ask for when stepping up.
-  up: >-
+  up: &up_level >-
     {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
     {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
     {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
     {{ [2 if c > co2_high else 1 if c > co2_normal else 0,
         2 if h > hum_high else 1 if h > hum_normal else 0] | max }}
   # Level the sensors still hold when stepping down (thresholds minus hysteresis).
-  hold: >-
+  # A group without any reading holds the current level: no data is not clean air.
+  hold: &hold_level >-
     {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
     {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+    {% set lost = (co2_entities and not c) or (humidity_entities and not h) %}
     {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
-    {{ [2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
+    {{ [current if lost else 0,
+        2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
         2 if h > hum_high - hum_hyst else 1 if h > hum_normal - hum_hyst else 0] | max }}
 
 triggers:
@@ -162,9 +165,17 @@ actions:
                   2 if h > hum_high else 1 if h > hum_normal else 0] | max <= current }}
             timeout:
               minutes: "{{ raise_delay }}"
-          - alias: Stop when the demand dropped back
-            condition: template
-            value_template: "{{ not wait.completed }}"
+      - alias: Stop when the unit was switched off or to another preset meanwhile
+        condition: template
+        value_template: >-
+          {{ is_state(fan_entity, 'on')
+             and is_state_attr(fan_entity, 'preset_mode', levels[current]) }}
+      - alias: Use the demand of this moment, not of before the wait
+        variables:
+          up: *up_level
+      - alias: Stop when the demand dropped back
+        condition: template
+        value_template: "{{ up > current }}"
       - action: fan.set_preset_mode
         target:
           entity_id: "{{ fan_entity }}"
@@ -179,14 +190,24 @@ actions:
           - wait_template: >-
               {% set c = co2_entities | map('states') | select('is_number') | map('float') | list %}
               {% set h = humidity_entities | map('states') | select('is_number') | map('float') | list %}
+              {% set lost = (co2_entities and not c) or (humidity_entities and not h) %}
               {% set c = c | max if c else 0 %}{% set h = h | max if h else 0 %}
-              {{ [2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
+              {{ [current if lost else 0,
+                  2 if c > co2_high - co2_hyst else 1 if c > co2_normal - co2_hyst else 0,
                   2 if h > hum_high - hum_hyst else 1 if h > hum_normal - hum_hyst else 0] | max >= current }}
             timeout:
               minutes: "{{ lower_delay }}"
-          - alias: Stop when the demand came back
-            condition: template
-            value_template: "{{ not wait.completed }}"
+      - alias: Stop when the unit was switched off or to another preset meanwhile
+        condition: template
+        value_template: >-
+          {{ is_state(fan_entity, 'on')
+             and is_state_attr(fan_entity, 'preset_mode', levels[current]) }}
+      - alias: Use the demand of this moment, not of before the wait
+        variables:
+          hold: *hold_level
+      - alias: Stop when the demand came back
+        condition: template
+        value_template: "{{ hold < current }}"
       - action: fan.set_preset_mode
         target:
           entity_id: "{{ fan_entity }}"

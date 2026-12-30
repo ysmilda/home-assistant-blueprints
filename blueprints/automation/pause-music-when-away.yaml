@@ -71,8 +71,12 @@ actions:
   - repeat:
       for_each: "{{ playing }}"
       sequence:
+        # Bit 1 of supported_features is pause. Some live streams can only stop.
         - alias: Pause the speaker, or the leader of its group
-          action: media_player.media_pause
+          action: >-
+            {{ 'media_player.media_pause'
+               if state_attr(repeat.item, 'supported_features') | int(1) | bitwise_and(1)
+               else 'media_player.media_stop' }}
           target:
             entity_id: "{{ repeat.item }}"
           continue_on_error: true

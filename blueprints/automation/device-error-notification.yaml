@@ -75,22 +75,18 @@ variables:
   notify_actions: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
     {% set ns = namespace(actions=[]) %}
-    {% for device in devices %}
+    {% for device in devices if device_attr(device, 'name') %}
     {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
     {% endfor %}
     {{ ns.actions }}
   ok_states: "{{ ok_states_input | map('lower') | list }}"
   is_binary: "{{ trigger.entity_id.startswith('binary_sensor.') }}"
-  is_error: >-
-    {{ trigger.to_state.state == 'on' if is_binary
-       else trigger.to_state.state | lower not in ok_states }}
   was_error: >-
     {{ trigger.from_state.state == 'on' if is_binary
        else trigger.from_state.state | lower not in ok_states }}
-  error_code: "{{ trigger.to_state.state }}"
   device_name: >-
     {% set dev = device_id(trigger.entity_id) %}
-    {{ device_attr(dev, 'name_by_user') or device_attr(dev, 'name')
+    {{ (dev and (device_attr(dev, 'name_by_user') or device_attr(dev, 'name')))
        or trigger.to_state.name }}
   # Entity name without the device name in front, e.g. "Fault" for "Flair 300 Fault".
   problem_name: >-
@@ -108,7 +104,40 @@ triggers:
       - unavailable
       - unknown
     for: !input error_for
+  - trigger: state
+    id: offline
+    entity_id: !input error_sensors
+    not_from:
+      - unavailable
+      - unknown
+    to:
+      - unavailable
+      - unknown
+conditions:
+  - alias: The state before going offline is known
+    condition: template
+    value_template: "{{ trigger.id != 'offline' or trigger.from_state is not none }}"
 actions:
+  - alias: Wait until a sensor that went offline is back
+    wait_template: >-
+      {{ trigger.id != 'offline'
+         or states(trigger.entity_id) not in ['unavailable', 'unknown'] }}
+  - variables:
+      error_code: >-
+        {{ states(trigger.entity_id) if trigger.id == 'offline' else trigger.to_state.state }}
+      is_error: >-
+        {{ error_code == 'on' if is_binary else error_code | lower not in ok_states }}
+  - if:
+      - condition: trigger
+        id: offline
+    then:
+      - delay: !input error_for
+  - alias: The state it came back with lasted and is not the one from before
+    condition: template
+    value_template: >-
+      {{ trigger.id != 'offline'
+         or (is_state(trigger.entity_id, error_code)
+             and error_code != trigger.from_state.state) }}
   - choose:
       - conditions:
           - condition: template
@@ -143,4 +172,5 @@ actions:
                     data:
                       tag: "{{ notification_tag }}"
 mode: parallel
-max: 10
+# Every sensor that is offline keeps a run waiting.
+max: 100

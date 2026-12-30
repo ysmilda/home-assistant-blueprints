@@ -57,12 +57,13 @@ max: 10
 variables:
   doors: !input doors
   open_for: !input open_for
+  notify_when_leaving: !input notify_when_leaving
   notification_title: !input title
   notify_device: !input notify_device
   notify_actions: >-
     {% set devices = [notify_device] if notify_device is string else notify_device %}
     {% set ns = namespace(actions=[]) %}
-    {% for device in devices %}
+    {% for device in devices if device_attr(device, 'name') %}
     {% set ns.actions = ns.actions + ['notify.mobile_app_' ~ (device_attr(device, 'name') | slugify)] %}
     {% endfor %}
     {{ ns.actions }}
@@ -74,13 +75,13 @@ variables:
   open_doors: "{{ doors | select('is_state', 'on') | map('state_attr', 'friendly_name') | list }}"
 
 triggers:
-  - trigger: door.opened
+  # Not door.opened: that doesn't restart its timer when a sensor comes back
+  # from unavailable while the door is still open.
+  - trigger: state
     id: open
-    target:
-      entity_id: !input doors
-    options:
-      behavior: each
-      for: !input open_for
+    entity_id: !input doors
+    to: "on"
+    for: !input open_for
   - trigger: door.closed
     id: closed
     target:
@@ -124,6 +125,17 @@ actions:
                     message: clear_notification
                     data:
                       tag: "{{ notification_tag }}"
+                - if:
+                    - alias: The last open door closed
+                      condition: template
+                      value_template: "{{ notify_when_leaving and open_doors | count == 0 }}"
+                  then:
+                    - action: "{{ repeat.item }}"
+                      continue_on_error: true
+                      data:
+                        message: clear_notification
+                        data:
+                          tag: doors_open_away
       - conditions:
           - condition: trigger
             id: left
