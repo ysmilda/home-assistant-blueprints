@@ -6,8 +6,8 @@ blueprint:
     a presence sensor or a door, can be added. A maximum on-time turns the
     lights off even when a sensor never reports clear, for example because
     it dropped off the network while it saw motion. New motion restarts the
-    timer. An optional schedule keeps the lights on during its blocks,
-    regardless of motion.
+    timer. An optional schedule or daily window, such as sunset to 23:00,
+    keeps the lights on regardless of motion.
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/motion-light.yaml
   homeassistant:
@@ -68,6 +68,60 @@ blueprint:
       selector:
         entity:
           domain: schedule
+    window:
+      name: Daily window
+      icon: mdi:weather-sunset
+      description: >
+        Optional. Keeps the lights on between a start and an end, like the
+        schedule does, but can also follow the sun. Can be combined with a
+        schedule. The window may cross midnight. On days when the sun moves the
+        start past the end, e.g. sunset to 21:00 in summer, there is no window.
+      collapsed: true
+      input:
+        window_start:
+          name: Start
+          description: When the lights turn on. Choose "No window" to leave this off.
+          default: none
+          selector:
+            select:
+              mode: dropdown
+              options:
+                - label: No window
+                  value: none
+                - label: Fixed time
+                  value: time
+                - label: Sunset
+                  value: sunset
+                - label: Sunrise
+                  value: sunrise
+        window_start_time:
+          name: Start time
+          description: Only used when the start is a fixed time.
+          default: "18:00:00"
+          selector:
+            time: {}
+        window_end:
+          name: End
+          description: When the lights turn off, or start following motion again.
+          default: time
+          selector:
+            select:
+              mode: dropdown
+              options:
+                - label: Fixed time
+                  value: time
+                - label: Sunset
+                  value: sunset
+                - label: Sunrise
+                  value: sunrise
+        window_end_time:
+          name: End time
+          description: >
+            Only used when the end is a fixed time. After a start at sunset, a
+            time before noon is on the next day.
+          default: "23:00:00"
+          selector:
+            time: {}
     extra_conditions:
       name: Extra conditions
       description: Only turn the lights on when these conditions hold, e.g. someone is home.
@@ -80,6 +134,8 @@ mode: restart
 trigger_variables:
   schedule_entity: !input schedule
   has_schedule: "{{ schedule_entity | length > 0 }}"
+  window_start: !input window_start
+  window_end: !input window_end
   motion_target: !input motion
   # The motion.* and occupancy.* triggers log an error for an empty target.
   has_motion_target: >
@@ -118,11 +174,35 @@ triggers:
     not_from:
       - unavailable
       - unknown
-  # A restart misses a block that ended meanwhile. Without a schedule it must
-  # not touch lights that were turned on by hand.
+  - trigger: time
+    id: window_started
+    enabled: "{{ window_start == 'time' }}"
+    at: !input window_start_time
+  - trigger: sun
+    id: window_started
+    enabled: "{{ window_start == 'sunset' }}"
+    event: sunset
+  - trigger: sun
+    id: window_started
+    enabled: "{{ window_start == 'sunrise' }}"
+    event: sunrise
+  - trigger: time
+    id: window_ended
+    enabled: "{{ window_start != 'none' and window_end == 'time' }}"
+    at: !input window_end_time
+  - trigger: sun
+    id: window_ended
+    enabled: "{{ window_start != 'none' and window_end == 'sunset' }}"
+    event: sunset
+  - trigger: sun
+    id: window_ended
+    enabled: "{{ window_start != 'none' and window_end == 'sunrise' }}"
+    event: sunrise
+  # A restart misses a block or window that ended meanwhile. Without either it
+  # must not touch lights that were turned on by hand.
   - trigger: homeassistant
     id: restarted
-    enabled: "{{ has_schedule }}"
+    enabled: "{{ has_schedule or window_start != 'none' }}"
     event: start
 
 conditions:
@@ -133,13 +213,84 @@ conditions:
         id:
           - schedule_ended
           - restarted
-      - condition: and
-        conditions: !input extra_conditions
+      - alias: The window ended, and there was one today
+        condition: and
+        conditions:
+          - condition: trigger
+            id: window_ended
+          - condition: or
+            conditions:
+              - "{{ window_crosses_midnight }}"
+              - &window_after_start
+                alias: It is past the start of the window, looking at today only
+                condition: or
+                conditions:
+                  - condition: and
+                    conditions:
+                      - "{{ window_start == 'time' }}"
+                      - condition: time
+                        after: !input window_start_time
+                  - condition: and
+                    conditions:
+                      - "{{ window_start == 'sunset' }}"
+                      - condition: sun
+                        after: sunset
+                  - condition: and
+                    conditions:
+                      - "{{ window_start == 'sunrise' }}"
+                      - condition: sun
+                        after: sunrise
+      - alias: Motion, or a schedule or window that started
+        condition: and
+        conditions:
+          - condition: not
+            conditions:
+              - condition: trigger
+                id: window_ended
+          - condition: or
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: trigger
+                    id: window_started
+              - "{{ window_crosses_midnight }}"
+              - &window_before_end
+                alias: It is before the end of the window, looking at today only
+                condition: or
+                conditions:
+                  - condition: and
+                    conditions:
+                      - "{{ window_end == 'time' }}"
+                      - condition: time
+                        before: !input window_end_time
+                  - condition: and
+                    conditions:
+                      - "{{ window_end == 'sunset' }}"
+                      - condition: sun
+                        before: sunset
+                  - condition: and
+                    conditions:
+                      - "{{ window_end == 'sunrise' }}"
+                      - condition: sun
+                        before: sunrise
+          - condition: and
+            conditions: !input extra_conditions
 
 variables:
   other_sensors: !input other_sensors
   off_delay: !input off_delay
   max_on_time: !input max_on_time
+  window_start: !input window_start
+  window_end: !input window_end
+  window_start_time: !input window_start_time
+  window_end_time: !input window_end_time
+  # When the sun moves the start past the end there is no window that day, so
+  # comparing the two is not enough to tell that a window crosses midnight.
+  window_crosses_midnight: >
+    {{ {'time_time': window_end_time < window_start_time,
+        'time_sunrise': window_start_time >= '12:00:00',
+        'sunset_time': window_end_time < '12:00:00',
+        'sunset_sunrise': true}.get(window_start ~ '_' ~ window_end, false) }}
   # Durations are a mapping from the UI, but can be "00:02:00" in YAML.
   off_delay_seconds: >
     {{ (timedelta(**off_delay) if off_delay is mapping else as_timedelta(off_delay | string)).total_seconds() }}
@@ -148,33 +299,60 @@ variables:
        + (timedelta(**max_on_time) if max_on_time is mapping else as_timedelta(max_on_time | string)).total_seconds() }}
 
 actions:
-  - alias: Turn on the lights, unless the schedule just ended or after a restart
+  - alias: Turn on the lights, unless a schedule or window just ended or after a restart
     if:
       - condition: not
         conditions:
           - condition: trigger
             id:
               - schedule_ended
+              - window_ended
               - restarted
     then:
       - action: light.turn_on
         target: !input lights
-  - alias: Leave the lights on while the schedule is on
+  - alias: Leave the lights on during the schedule or window
     if:
-      - condition: schedule.is_on
-        target:
-          entity_id: !input schedule
+      - condition: or
+        conditions:
+          - condition: schedule.is_on
+            target:
+              entity_id: !input schedule
+          - condition: trigger
+            id: window_started
+          - alias: The window is on
+            condition: and
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: trigger
+                    id: window_ended
+              - condition: or
+                conditions:
+                  - condition: and
+                    conditions:
+                      - *window_after_start
+                      - *window_before_end
+                  - condition: and
+                    conditions:
+                      - "{{ window_crosses_midnight }}"
+                      - condition: or
+                        conditions:
+                          - *window_after_start
+                          - *window_before_end
     then:
-      - stop: The schedule keeps the lights on
-  - alias: Wait for motion to clear, also when the schedule ends during motion
+      - stop: The schedule or window keeps the lights on
+  - alias: Wait for motion to clear, also when a schedule or window ends during motion
     if:
       - condition: or
         conditions:
           - condition: not
             conditions:
               - condition: trigger
-                id: schedule_ended
-          # Also wait for motion that cleared just before the schedule ended.
+                id:
+                  - schedule_ended
+                  - window_ended
+          # Also wait for motion that cleared just before the end.
           - alias: Any sensor was not clear for the whole off delay
             condition: not
             conditions:
