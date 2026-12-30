@@ -5,7 +5,8 @@ blueprint:
     sensor has been clear for the off delay. A maximum on-time turns the
     lights off even when a sensor never reports clear, for example because
     it dropped off the network while it saw motion. New motion restarts the
-    timer.
+    timer. An optional schedule keeps the lights on during its blocks,
+    regardless of motion.
   domain: automation
   source_url: https://github.com/ysmilda/home-assistant-blueprints/blob/main/blueprints/automation/motion-light.yaml
   homeassistant:
@@ -43,6 +44,16 @@ blueprint:
         minutes: 30
       selector:
         duration: {}
+    schedule:
+      name: Schedule
+      description: >
+        Optional schedule helper. The lights turn on when a block starts and
+        stay on until it ends, without a maximum on-time. If there is motion
+        when the block ends, they turn off as they normally do after motion.
+      default: []
+      selector:
+        entity:
+          domain: schedule
     extra_conditions:
       name: Extra conditions
       description: Only turn the lights on when these conditions hold, e.g. someone is home.
@@ -52,27 +63,102 @@ blueprint:
 
 mode: restart
 
+trigger_variables:
+  schedule_entity: !input schedule
+  has_schedule: "{{ schedule_entity | length > 0 }}"
+
 triggers:
   - trigger: motion.detected
     target: !input motion
     options:
       behavior: each
+  # The schedule.* triggers log an error when no schedule is chosen; state
+  # triggers accept the empty default.
+  - trigger: state
+    entity_id: !input schedule
+    to: "on"
+    not_from:
+      - unavailable
+      - unknown
+  - trigger: state
+    id: schedule_ended
+    entity_id: !input schedule
+    to: "off"
+    not_from:
+      - unavailable
+      - unknown
+  # A restart misses a block that ended meanwhile. Without a schedule it must
+  # not touch lights that were turned on by hand.
+  - trigger: homeassistant
+    id: restarted
+    enabled: "{{ has_schedule }}"
+    event: start
 
-conditions: !input extra_conditions
+conditions:
+  - alias: The extra conditions only apply to turning the lights on
+    condition: or
+    conditions:
+      - condition: trigger
+        id:
+          - schedule_ended
+          - restarted
+      - condition: and
+        conditions: !input extra_conditions
 
 actions:
-  - alias: Turn on the lights
-    action: light.turn_on
-    target: !input lights
-  - alias: Wait until every sensor has been clear for the off delay
-    wait_for_trigger:
-      - trigger: motion.cleared
-        target: !input motion
-        options:
-          behavior: all
-          for: !input off_delay
-    timeout: !input max_on_time
-    continue_on_timeout: true
+  - alias: Turn on the lights, unless the schedule just ended or after a restart
+    if:
+      - condition: not
+        conditions:
+          - condition: trigger
+            id:
+              - schedule_ended
+              - restarted
+    then:
+      - action: light.turn_on
+        target: !input lights
+  - alias: Leave the lights on while the schedule is on
+    if:
+      - condition: schedule.is_on
+        target:
+          entity_id: !input schedule
+    then:
+      - stop: The schedule keeps the lights on
+  - alias: Wait for motion to clear, also when the schedule ends during motion
+    if:
+      - condition: or
+        conditions:
+          - condition: not
+            conditions:
+              - condition: trigger
+                id: schedule_ended
+          - condition: motion.is_detected
+            target: !input motion
+            options:
+              behavior: any
+    then:
+      - alias: Wait until every sensor has been clear for the off delay
+        wait_for_trigger:
+          - trigger: motion.cleared
+            target: !input motion
+            options:
+              behavior: all
+              for: !input off_delay
+        timeout: !input max_on_time
+        continue_on_timeout: true
+    else:
+      # motion.cleared doesn't fire for sensors that are already clear.
+      - alias: Give motion that cleared just before the end its off delay
+        if:
+          - condition: not
+            conditions:
+              - condition: motion.is_not_detected
+                target: !input motion
+                options:
+                  behavior: all
+                  for: !input off_delay
+        then:
+          - delay: !input off_delay
   - alias: Turn off the lights
     action: light.turn_off
     target: !input lights
