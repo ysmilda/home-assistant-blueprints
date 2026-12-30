@@ -1,8 +1,9 @@
 blueprint:
   name: Motion light
   description: >
-    Turns lights on when motion is detected and off once every motion
-    sensor has been clear for the off delay. A maximum on-time turns the
+    Turns lights on when motion or occupancy is detected and off once every
+    sensor has been clear for the off delay. Any other binary sensor, such as
+    a presence sensor or a door, can be added. A maximum on-time turns the
     lights off even when a sensor never reports clear, for example because
     it dropped off the network while it saw motion. New motion restarts the
     timer. An optional schedule keeps the lights on during its blocks,
@@ -13,8 +14,11 @@ blueprint:
     min_version: "2026.7.0"
   input:
     motion:
-      name: Motion sensors
-      description: An area, floor, label or the motion sensors themselves.
+      name: Motion and occupancy sensors
+      description: >
+        An area, floor, label or the sensors themselves. Only motion and
+        occupancy sensors are used; add any other kind below.
+      default: {}
       selector:
         target:
           entity:
@@ -22,7 +26,17 @@ blueprint:
             device_class:
               - motion
               - occupancy
-              - presence
+    other_sensors:
+      name: Other sensors
+      description: >
+        Optional binary sensors of any kind that count as motion while they
+        are on, e.g. a presence sensor or a door. Choose them one by one:
+        they are not picked up from the area, floor or label above.
+      default: []
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
     lights:
       name: Lights
       description: The lights to switch, e.g. the same area.
@@ -66,12 +80,29 @@ mode: restart
 trigger_variables:
   schedule_entity: !input schedule
   has_schedule: "{{ schedule_entity | length > 0 }}"
+  motion_target: !input motion
+  # The motion.* and occupancy.* triggers log an error for an empty target.
+  has_motion_target: >
+    {{ motion_target.items() | rejectattr(0, 'eq', 'exclude') | map(attribute=1)
+       | select | list | count > 0 }}
 
 triggers:
+  # Each of these only matches its own device class. Home Assistant has no such
+  # trigger for presence, which is why that goes in the other sensors.
   - trigger: motion.detected
+    enabled: "{{ has_motion_target }}"
     target: !input motion
     options:
       behavior: each
+  - trigger: occupancy.detected
+    enabled: "{{ has_motion_target }}"
+    target: !input motion
+    options:
+      behavior: each
+  - trigger: state
+    entity_id: !input other_sensors
+    from: "off"
+    to: "on"
   # The schedule.* triggers log an error when no schedule is chosen; state
   # triggers accept the empty default.
   - trigger: state
@@ -105,6 +136,17 @@ conditions:
       - condition: and
         conditions: !input extra_conditions
 
+variables:
+  other_sensors: !input other_sensors
+  off_delay: !input off_delay
+  max_on_time: !input max_on_time
+  # Durations are a mapping from the UI, but can be "00:02:00" in YAML.
+  off_delay_seconds: >
+    {{ (timedelta(**off_delay) if off_delay is mapping else as_timedelta(off_delay | string)).total_seconds() }}
+  turn_off_at: >
+    {{ now().timestamp()
+       + (timedelta(**max_on_time) if max_on_time is mapping else as_timedelta(max_on_time | string)).total_seconds() }}
+
 actions:
   - alias: Turn on the lights, unless the schedule just ended or after a restart
     if:
@@ -132,33 +174,104 @@ actions:
             conditions:
               - condition: trigger
                 id: schedule_ended
-          - condition: motion.is_detected
-            target: !input motion
-            options:
-              behavior: any
-    then:
-      - alias: Wait until every sensor has been clear for the off delay
-        wait_for_trigger:
-          - trigger: motion.cleared
-            target: !input motion
-            options:
-              behavior: all
-              for: !input off_delay
-        timeout: !input max_on_time
-        continue_on_timeout: true
-    else:
-      # motion.cleared doesn't fire for sensors that are already clear.
-      - alias: Give motion that cleared just before the end its off delay
-        if:
-          - condition: not
+          # Also wait for motion that cleared just before the schedule ended.
+          - alias: Any sensor was not clear for the whole off delay
+            condition: not
             conditions:
-              - condition: motion.is_not_detected
-                target: !input motion
-                options:
-                  behavior: all
-                  for: !input off_delay
-        then:
-          - delay: !input off_delay
+              - condition: and
+                conditions:
+                  - condition: motion.is_not_detected
+                    target: !input motion
+                    options:
+                      behavior: all
+                      for: !input off_delay
+                  - condition: occupancy.is_not_detected
+                    target: !input motion
+                    options:
+                      behavior: all
+                      for: !input off_delay
+                  - condition: template
+                    value_template: >
+                      {% set ns = namespace(clear=true) %}
+                      {% for sensor in other_sensors if is_state(sensor, ['on', 'off']) %}
+                        {% if is_state(sensor, 'on')
+                              or (now() - states[sensor].last_changed).total_seconds() < off_delay_seconds %}
+                          {% set ns.clear = false %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.clear }}
+    then:
+      # One "all clear" trigger per kind of sensor can't tell when all kinds
+      # are clear, and new motion only restarts this run when the extra
+      # conditions hold. So check all sensors again after every change.
+      - alias: Wait until every sensor has been clear for the off delay
+        repeat:
+          sequence:
+            - if:
+                - &sensor_detected
+                  alias: Any sensor detects something
+                  condition: or
+                  conditions:
+                    - condition: motion.is_detected
+                      target: !input motion
+                      options:
+                        behavior: any
+                    - condition: occupancy.is_detected
+                      target: !input motion
+                      options:
+                        behavior: any
+                    - condition: template
+                      value_template: "{{ other_sensors | select('is_state', 'on') | list | count > 0 }}"
+              then:
+                - alias: Wait for a sensor to clear
+                  wait_for_trigger:
+                    - trigger: motion.cleared
+                      enabled: "{{ has_motion_target }}"
+                      target: !input motion
+                      options:
+                        behavior: each
+                    - trigger: occupancy.cleared
+                      enabled: "{{ has_motion_target }}"
+                      target: !input motion
+                      options:
+                        behavior: each
+                    - trigger: state
+                      entity_id: !input other_sensors
+                      to: "off"
+                  timeout: "{{ [turn_off_at - now().timestamp(), 0] | max }}"
+                  continue_on_timeout: true
+              else:
+                - alias: Wait for the off delay or new motion
+                  wait_for_trigger:
+                    - trigger: motion.detected
+                      enabled: "{{ has_motion_target }}"
+                      target: !input motion
+                      options:
+                        behavior: each
+                    - trigger: occupancy.detected
+                      enabled: "{{ has_motion_target }}"
+                      target: !input motion
+                      options:
+                        behavior: each
+                    - trigger: state
+                      entity_id: !input other_sensors
+                      to: "on"
+                  timeout: "{{ [off_delay_seconds, [turn_off_at - now().timestamp(), 0] | max] | min }}"
+                  continue_on_timeout: true
+          until:
+            - condition: or
+              conditions:
+                - alias: The maximum on-time has passed
+                  condition: template
+                  value_template: "{{ now().timestamp() >= turn_off_at }}"
+                - alias: The off delay passed without motion
+                  condition: and
+                  conditions:
+                    - condition: template
+                      value_template: "{{ wait.trigger is none }}"
+                    - condition: not
+                      conditions:
+                        - *sensor_detected
   - alias: Turn off the lights
     action: light.turn_off
     target: !input lights
